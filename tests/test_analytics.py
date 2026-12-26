@@ -46,3 +46,22 @@ def test_efos_screening(analytics_setup):
     assert len(alerts) == 1
     assert alerts[0]["rfc_emisor"] == "EMP_FANTASMA"
     assert alerts[0]["total"] == 2320.0
+
+
+def test_kpis_rfc_filter_normalizes_case_and_whitespace(analytics_setup):
+    _, analytics = analytics_setup
+    kpis = analytics.get_kpis_summary(target_rfc="  emp_buena_1  ")
+    assert kpis["total_comprobantes"] == 1
+    assert kpis["total_ingresos"] == 11600.0
+
+
+def test_top_suppliers_and_monthly_trend(analytics_setup):
+    _, analytics = analytics_setup
+    suppliers = analytics.get_top_suppliers(limit=1)
+    assert len(suppliers) == 1
+    assert suppliers[0]["rfc_emisor"] == "EMP_BUENA_1"
+    assert analytics.get_top_suppliers(limit=-5) == []
+
+    trend = analytics.get_monthly_trend()
+    assert len(trend) == 1
+    assert trend[0]["num_facturas"] == 2
