@@ -10,16 +10,16 @@ class SATAnalytics:
     def __init__(self, duckdb_conn: duckdb.DuckDBPyConnection):
         self.con = duckdb_conn
 
-    def _query_to_pylist(self, query: str) -> List[Dict[str, Any]]:
+    def _query_to_pylist(self, query: str, params: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
         """Executes query and converts results to list of dicts with multi-version DuckDB/Arrow compatibility."""
-        if hasattr(self.con, "sql"):
+        if not params and hasattr(self.con, "sql"):
             rel = self.con.sql(query)
             if hasattr(rel, "to_arrow_table"):
                 return rel.to_arrow_table().to_pylist()
             if hasattr(rel, "arrow"):
                 res = rel.arrow()
                 return res.read_all().to_pylist() if hasattr(res, "read_all") else res.to_pylist()
-        res = self.con.execute(query)
+        res = self.con.execute(query, params or [])
         if hasattr(res, "fetch_arrow_table"):
             return res.fetch_arrow_table().to_pylist()
         elif hasattr(res, "arrow"):
@@ -40,7 +40,7 @@ class SATAnalytics:
         params = []
         if target_rfc:
             rfc_filter = "WHERE rfc_emisor = $1 OR rfc_receptor = $1"
-            params = [target_rfc]
+            params = [target_rfc.strip().upper()]
 
         query = f"""
             SELECT 
@@ -82,7 +82,7 @@ class SATAnalytics:
 
     def get_top_suppliers(self, limit: int = 5) -> List[Dict[str, Any]]:
         """Identifies top suppliers by invoiced amount."""
-        query = f"""
+        query = """
             SELECT 
                 rfc_emisor,
                 nombre_emisor,
@@ -91,9 +91,9 @@ class SATAnalytics:
             FROM comprobantes
             GROUP BY rfc_emisor, nombre_emisor
             ORDER BY total_facturado DESC
-            LIMIT {int(limit)}
+            LIMIT ?
         """
-        return self._query_to_pylist(query)
+        return self._query_to_pylist(query, [max(0, int(limit))])
 
     def screen_against_efos(self, blacklisted_rfcs: List[str]) -> List[Dict[str, Any]]:
         """
@@ -127,7 +127,7 @@ class SATAnalytics:
 
     def get_category_breakdown(self, limit: int = 10) -> List[Dict[str, Any]]:
         """Analyzes top SAT product & service codes (ClaveProdServ)."""
-        query = f"""
+        query = """
             SELECT 
                 clave_prod_serv,
                 COUNT(*) as veces_facturado,
@@ -135,6 +135,6 @@ class SATAnalytics:
             FROM conceptos
             GROUP BY clave_prod_serv
             ORDER BY importe_total DESC
-            LIMIT {int(limit)}
+            LIMIT ?
         """
-        return self._query_to_pylist(query)
+        return self._query_to_pylist(query, [max(0, int(limit))])

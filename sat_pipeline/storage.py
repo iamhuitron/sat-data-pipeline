@@ -4,8 +4,7 @@ and manages embedded DuckDB relational tables and views.
 """
 
 import os
-from typing import List, Dict, Any, Optional
-import pyarrow as pa
+from typing import List, Optional
 import pyarrow.parquet as pq
 import duckdb
 
@@ -97,35 +96,46 @@ class CFDIStorage:
         if not comprobantes:
             return 0
 
-        # Insert into DuckDB
-        for comp in comprobantes:
-            d = comp.to_dict()
-            self.con.execute("""
-                INSERT OR REPLACE INTO comprobantes VALUES (
-                    $uuid, $version, $fecha, $año, $mes, $dia, $tipo_de_comprobante,
-                    $metodo_pago, $forma_pago, $moneda, $tipo_cambio, $subtotal,
-                    $descuento, $total, $rfc_emisor, $nombre_emisor, $regimen_fiscal_emisor,
-                    $rfc_receptor, $nombre_receptor, $uso_cfdi_receptor,
-                    $total_impuestos_trasladados, $total_impuestos_retenidos, $es_cancelado
-                )
-            """, d)
+        # Insert atomically and replace child rows per UUID so re-ingests are idempotent
+        batch_uuids = {comp.uuid for comp in comprobantes}
+        self.con.execute("BEGIN TRANSACTION")
+        try:
+            for uuid in batch_uuids:
+                self.con.execute("DELETE FROM conceptos WHERE uuid = ?", [uuid])
+                self.con.execute("DELETE FROM impuestos WHERE uuid = ?", [uuid])
 
-        for c in conceptos:
-            self.con.execute("""
-                INSERT INTO conceptos VALUES (
-                    $uuid, $clave_prod_serv, $no_identificacion, $cantidad,
-                    $clave_unidad, $unidad, $descripcion, $valor_unitario,
-                    $importe, $descuento, $objeto_imp
-                )
-            """, c.to_dict())
+            for comp in comprobantes:
+                d = comp.to_dict()
+                self.con.execute("""
+                    INSERT OR REPLACE INTO comprobantes VALUES (
+                        $uuid, $version, $fecha, $año, $mes, $dia, $tipo_de_comprobante,
+                        $metodo_pago, $forma_pago, $moneda, $tipo_cambio, $subtotal,
+                        $descuento, $total, $rfc_emisor, $nombre_emisor, $regimen_fiscal_emisor,
+                        $rfc_receptor, $nombre_receptor, $uso_cfdi_receptor,
+                        $total_impuestos_trasladados, $total_impuestos_retenidos, $es_cancelado
+                    )
+                """, d)
 
-        for imp in impuestos:
-            self.con.execute("""
-                INSERT INTO impuestos VALUES (
-                    $uuid, $tipo, $base, $impuesto, $tipo_factor,
-                    $tasa_o_cuota, $importe
-                )
-            """, imp.to_dict())
+            for c in conceptos:
+                self.con.execute("""
+                    INSERT INTO conceptos VALUES (
+                        $uuid, $clave_prod_serv, $no_identificacion, $cantidad,
+                        $clave_unidad, $unidad, $descripcion, $valor_unitario,
+                        $importe, $descuento, $objeto_imp
+                    )
+                """, c.to_dict())
+
+            for imp in impuestos:
+                self.con.execute("""
+                    INSERT INTO impuestos VALUES (
+                        $uuid, $tipo, $base, $impuesto, $tipo_factor,
+                        $tasa_o_cuota, $importe
+                    )
+                """, imp.to_dict())
+            self.con.execute("COMMIT")
+        except Exception:
+            self.con.execute("ROLLBACK")
+            raise
 
         # Also write / update Parquet files
         self._export_to_parquet()

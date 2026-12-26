@@ -3,10 +3,9 @@ High-throughput XML stream parser for SAT CFDI 4.0 and 3.3 vouchers.
 Normalizes hierarchical XML into relational tabular tuples for Columnar storage.
 """
 
-import os
-import re
+import hashlib
 import xml.etree.ElementTree as ET
-from typing import Tuple, List, Optional
+from typing import Tuple, List
 from datetime import datetime
 from .models import ComprobanteRow, ConceptoRow, ImpuestoRow
 
@@ -77,7 +76,8 @@ def parse_cfdi_xml(xml_content: str) -> Tuple[ComprobanteRow, List[ConceptoRow],
         if folio:
             uuid = f"LOCAL-{serie}-{folio}"
         else:
-            uuid = f"UNKNOWN-{abs(hash(xml_content)) % 100000000:08d}"
+            digest = hashlib.sha256(xml_content.encode("utf-8")).hexdigest()[:8].upper()
+            uuid = f"UNKNOWN-{digest}"
 
     uuid = uuid.upper()
 
@@ -101,12 +101,30 @@ def parse_cfdi_xml(xml_content: str) -> Tuple[ComprobanteRow, List[ConceptoRow],
             nombre_receptor = elem.attrib.get("Nombre", elem.attrib.get("nombre", nombre_receptor))
             uso_cfdi_receptor = elem.attrib.get("UsoCFDI", elem.attrib.get("usoCFDI"))
 
-    # Conceptos
+    # Conceptos and taxes (prefer document-level Impuestos to avoid double-counting)
     conceptos_rows: List[ConceptoRow] = []
-    impuestos_rows: List[ImpuestoRow] = []
-    
-    total_trasladados = 0.0
-    total_retenidos = 0.0
+    doc_impuestos_rows: List[ImpuestoRow] = []
+    concepto_impuestos_rows: List[ImpuestoRow] = []
+
+    def _parse_impuesto_node(node: ET.Element, tipo: str, default_imp: str, default_tasa: float) -> ImpuestoRow:
+        return ImpuestoRow(
+            uuid=uuid,
+            tipo=tipo,
+            base=float(node.attrib.get("Base", "0.0") or 0.0),
+            impuesto=node.attrib.get("Impuesto", default_imp),
+            tipo_factor=node.attrib.get("TipoFactor", "Tasa"),
+            tasa_o_cuota=float(node.attrib.get("TasaOCuota", str(default_tasa)) or default_tasa),
+            importe=float(node.attrib.get("Importe", "0.0") or 0.0),
+        )
+
+    for child in root:
+        if _strip_tag_namespace(child.tag) == "Impuestos":
+            for node in child.iter():
+                nt = _strip_tag_namespace(node.tag)
+                if nt == "Traslado" and ("Base" in node.attrib or "Importe" in node.attrib):
+                    doc_impuestos_rows.append(_parse_impuesto_node(node, "TRASLADO", "002", 0.16))
+                elif nt == "Retencion" and ("Base" in node.attrib or "Importe" in node.attrib):
+                    doc_impuestos_rows.append(_parse_impuesto_node(node, "RETENCION", "001", 0.0))
 
     for elem in root.iter():
         clean_tag = _strip_tag_namespace(elem.tag)
@@ -130,38 +148,16 @@ def parse_cfdi_xml(xml_content: str) -> Tuple[ComprobanteRow, List[ConceptoRow],
                 objeto_imp=elem.attrib.get("ObjetoImp", elem.attrib.get("objetoImp")),
             )
             conceptos_rows.append(c_row)
+            for node in elem.iter():
+                nt = _strip_tag_namespace(node.tag)
+                if nt == "Traslado" and "Base" in node.attrib:
+                    concepto_impuestos_rows.append(_parse_impuesto_node(node, "TRASLADO", "002", 0.16))
+                elif nt == "Retencion" and "Base" in node.attrib:
+                    concepto_impuestos_rows.append(_parse_impuesto_node(node, "RETENCION", "001", 0.0))
 
-        elif clean_tag == "Traslado" and "Base" in elem.attrib:
-            base = float(elem.attrib.get("Base", "0.0") or 0.0)
-            imp_val = float(elem.attrib.get("Importe", "0.0") or 0.0)
-            tasa = float(elem.attrib.get("TasaOCuota", "0.16") or 0.16)
-            total_trasladados += imp_val
-
-            impuestos_rows.append(ImpuestoRow(
-                uuid=uuid,
-                tipo="TRASLADO",
-                base=base,
-                impuesto=elem.attrib.get("Impuesto", "002"),
-                tipo_factor=elem.attrib.get("TipoFactor", "Tasa"),
-                tasa_o_cuota=tasa,
-                importe=imp_val
-            ))
-
-        elif clean_tag == "Retencion" and "Base" in elem.attrib:
-            base = float(elem.attrib.get("Base", "0.0") or 0.0)
-            imp_val = float(elem.attrib.get("Importe", "0.0") or 0.0)
-            tasa = float(elem.attrib.get("TasaOCuota", "0.0") or 0.0)
-            total_retenidos += imp_val
-
-            impuestos_rows.append(ImpuestoRow(
-                uuid=uuid,
-                tipo="RETENCION",
-                base=base,
-                impuesto=elem.attrib.get("Impuesto", "001"),
-                tipo_factor=elem.attrib.get("TipoFactor", "Tasa"),
-                tasa_o_cuota=tasa,
-                importe=imp_val
-            ))
+    impuestos_rows = doc_impuestos_rows if doc_impuestos_rows else concepto_impuestos_rows
+    total_trasladados = sum(r.importe for r in impuestos_rows if r.tipo == "TRASLADO")
+    total_retenidos = sum(r.importe for r in impuestos_rows if r.tipo == "RETENCION")
 
     comprobante_row = ComprobanteRow(
         uuid=uuid,

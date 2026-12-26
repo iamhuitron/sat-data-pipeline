@@ -71,3 +71,9 @@ def test_storage_save_and_query(temp_lake):
     assert len(rows) == 1
     assert rows[0][0] == "UUID-123-TEST"
     assert rows[0][1] == 1160.0
+
+    # Re-ingesting the same UUID must replace child rows rather than duplicating them
+    storage.save_batch([comp], [conc], [imp])
+    assert storage.con.execute("SELECT COUNT(*) FROM comprobantes").fetchone()[0] == 1
+    assert storage.con.execute("SELECT COUNT(*) FROM conceptos").fetchone()[0] == 1
+    assert storage.con.execute("SELECT COUNT(*) FROM impuestos").fetchone()[0] == 1

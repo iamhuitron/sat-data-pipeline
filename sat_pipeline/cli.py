@@ -5,7 +5,6 @@ Command Line Interface for SAT Data Pipeline.
 import sys
 import os
 import argparse
-import json
 from .parser import parse_cfdi_xml
 from .storage import CFDIStorage
 from .analytics import SATAnalytics
@@ -41,60 +40,61 @@ def main():
     storage = CFDIStorage(base_dir=args.lake_dir)
     analytics = SATAnalytics(storage.con)
 
-    if args.command == "ingest":
-        target = args.path
-        xml_files = []
-        if os.path.isfile(target) and target.endswith(".xml"):
-            xml_files.append(target)
-        elif os.path.isdir(target):
-            for root, _, files in os.walk(target):
-                for f in files:
-                    if f.endswith(".xml"):
-                        xml_files.append(os.path.join(root, f))
-        else:
-            print(f"Error: La ruta '{target}' no es un archivo XML válido ni un directorio.")
-            sys.exit(1)
+    try:
+        if args.command == "ingest":
+            target = args.path
+            xml_files = []
+            if os.path.isfile(target) and target.lower().endswith(".xml"):
+                xml_files.append(target)
+            elif os.path.isdir(target):
+                for root, _, files in os.walk(target):
+                    for f in files:
+                        if f.lower().endswith(".xml"):
+                            xml_files.append(os.path.join(root, f))
+            else:
+                print(f"Error: La ruta '{target}' no es un archivo XML válido ni un directorio.")
+                sys.exit(1)
 
-        print(f"Encontrados {len(xml_files)} archivos XML. Procesando...")
-        comprobantes, conceptos, impuestos = [], [], []
-        
-        for fp in xml_files:
-            try:
-                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-                    comp, conc, imp = parse_cfdi_xml(content)
-                    comprobantes.append(comp)
-                    conceptos.extend(conc)
-                    impuestos.extend(imp)
-            except Exception as e:
-                print(f"Advertencia al parsear {fp}: {e}")
+            print(f"Encontrados {len(xml_files)} archivos XML. Procesando...")
+            comprobantes, conceptos, impuestos = [], [], []
 
-        total_saved = storage.save_batch(comprobantes, conceptos, impuestos)
-        print(f"✓ Ingesta completada con éxito. {total_saved} comprobantes persistidos en DuckDB y particionados en Parquet.")
+            for fp in xml_files:
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                        comp, conc, imp = parse_cfdi_xml(content)
+                        comprobantes.append(comp)
+                        conceptos.extend(conc)
+                        impuestos.extend(imp)
+                except Exception as e:
+                    print(f"Advertencia al parsear {fp}: {e}")
 
-    elif args.command == "kpis":
-        kpis = analytics.get_kpis_summary(target_rfc=args.rfc)
-        print("\n============================== RESUMEN FISCAL ==============================")
-        print(f"Total de Comprobantes : {kpis['total_comprobantes']}")
-        print(f"Total Ingresos (I)    : ${kpis['total_ingresos']:,.2f} MXN")
-        print(f"Total Egresos (E)     : ${kpis['total_egresos']:,.2f} MXN")
-        print(f"Total Nómina (N)      : ${kpis['total_nomina']:,.2f} MXN")
-        print(f"IVA Trasladado Total  : ${kpis['iva_trasladado_total']:,.2f} MXN")
-        print(f"Retenciones Totales   : ${kpis['retenciones_total']:,.2f} MXN")
-        print("============================================================================\n")
+            total_saved = storage.save_batch(comprobantes, conceptos, impuestos)
+            print(f"OK: Ingesta completada con éxito. {total_saved} comprobantes persistidos en DuckDB y particionados en Parquet.")
 
-    elif args.command == "screen-efos":
-        if not os.path.isfile(args.blacklist_file):
-            print(f"Error: No se encontró el archivo {args.blacklist_file}")
-            sys.exit(1)
-        with open(args.blacklist_file, "r") as f:
-            rfcs = [line.strip() for line in f if line.strip()]
-        alerts = analytics.screen_against_efos(rfcs)
-        print(f"\nSe encontraron {len(alerts)} operaciones coincidentes con la lista negra:")
-        for alert in alerts:
-            print(f" - [ALERTA] UUID: {alert['uuid']} | Fecha: {alert['fecha']} | Emisor: {alert['rfc_emisor']} | Total: ${alert['total']:,.2f}")
+        elif args.command == "kpis":
+            kpis = analytics.get_kpis_summary(target_rfc=args.rfc)
+            print("\n============================== RESUMEN FISCAL ==============================")
+            print(f"Total de Comprobantes : {kpis['total_comprobantes']}")
+            print(f"Total Ingresos (I)    : ${kpis['total_ingresos']:,.2f} MXN")
+            print(f"Total Egresos (E)     : ${kpis['total_egresos']:,.2f} MXN")
+            print(f"Total Nómina (N)      : ${kpis['total_nomina']:,.2f} MXN")
+            print(f"IVA Trasladado Total  : ${kpis['iva_trasladado_total']:,.2f} MXN")
+            print(f"Retenciones Totales   : ${kpis['retenciones_total']:,.2f} MXN")
+            print("============================================================================\n")
 
-    storage.close()
+        elif args.command == "screen-efos":
+            if not os.path.isfile(args.blacklist_file):
+                print(f"Error: No se encontró el archivo {args.blacklist_file}")
+                sys.exit(1)
+            with open(args.blacklist_file, "r") as f:
+                rfcs = [line.strip() for line in f if line.strip()]
+            alerts = analytics.screen_against_efos(rfcs)
+            print(f"\nSe encontraron {len(alerts)} operaciones coincidentes con la lista negra:")
+            for alert in alerts:
+                print(f" - [ALERTA] UUID: {alert['uuid']} | Fecha: {alert['fecha']} | Emisor: {alert['rfc_emisor']} | Total: ${alert['total']:,.2f}")
+    finally:
+        storage.close()
 
 
 if __name__ == "__main__":

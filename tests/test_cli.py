@@ -75,3 +75,19 @@ def test_cli_screen_efos_detects_matches_and_rejects_missing_file(tmp_path, monk
         _run_cli(monkeypatch, ["screen-efos", str(missing), "--lake-dir", lake])
     assert exc.value.code == 1
     assert "No se encontró el archivo" in capsys.readouterr().out
+
+
+def test_cli_ingest_uppercase_xml_and_lowercase_rfc(tmp_path, monkeypatch, capsys):
+    lake = str(tmp_path / "lake")
+    in_dir = tmp_path / "xmls"
+    in_dir.mkdir()
+    content = (SAMPLES_DIR / "sample_cfdi.xml").read_text(encoding="utf-8")
+    (in_dir / "FACTURA.XML").write_text(content, encoding="utf-8")
+
+    _run_cli(monkeypatch, ["ingest", str(in_dir), "--lake-dir", lake])
+    assert "1 comprobantes persistidos" in capsys.readouterr().out
+
+    _run_cli(monkeypatch, ["kpis", "--lake-dir", lake, "--rfc", "xal240101abc"])
+    out = capsys.readouterr().out
+    assert "Total de Comprobantes : 1" in out
+    assert "$1,600.00 MXN" in out
