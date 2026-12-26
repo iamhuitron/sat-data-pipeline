@@ -46,3 +46,26 @@ def test_parse_valid_cfdi():
 def test_invalid_xml_raises_error():
     with pytest.raises(ValueError):
         parse_cfdi_xml("<broken>xml")
+
+
+def test_parse_sample_cfdi_does_not_double_count_taxes():
+    from pathlib import Path
+    sample_path = Path(__file__).resolve().parent.parent / "data" / "samples" / "sample_cfdi.xml"
+    comp, conceptos, impuestos = parse_cfdi_xml(sample_path.read_text(encoding="utf-8"))
+    assert len(conceptos) == 1
+    assert len(impuestos) == 1
+    assert impuestos[0].importe == 1600.0
+    assert comp.total_impuestos_trasladados == 1600.0
+
+
+def test_uncertified_xml_without_folio_gets_deterministic_uuid():
+    xml = """<?xml version="1.0" encoding="utf-8"?>
+    <cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" Version="4.0" Fecha="2026-03-15T10:30:00" SubTotal="100.00" Total="116.00" TipoDeComprobante="I">
+      <cfdi:Emisor Rfc="XAXX010101000" Nombre="TEST"/>
+      <cfdi:Receptor Rfc="URE180429CE4" Nombre="CLIENT"/>
+    </cfdi:Comprobante>
+    """
+    comp1, _, _ = parse_cfdi_xml(xml)
+    comp2, _, _ = parse_cfdi_xml(xml)
+    assert comp1.uuid.startswith("UNKNOWN-")
+    assert comp1.uuid == comp2.uuid
